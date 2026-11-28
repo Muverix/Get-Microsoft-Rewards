@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Get Microsoft Rewards (修复/增强版)
 // @namespace    https://github.com/Muverix/Get-Microsoft-Rewards
-// @version      1.4.2
+// @version      1.4.3
 // @description  微软 Rewards 页面内助手：本地搜索、活动提交、每日签到、阅读、月度/周度打卡进度查看，全部在页面里一键完成。
 // @author       Muverix
 // @license      MIT
@@ -23,6 +23,9 @@
 // @connect      www.bing.com
 // @connect      cn.bing.com
 // @connect      login.live.com
+// @connect      login.windows.net
+// @connect      login.microsoftonline.com
+// @connect      login.microsoft.com
 // @connect      prod.rewardsplatform.microsoft.com
 // @connect      hot.baiwumm.com
 // @connect      hotapi.nntool.cc
@@ -1743,7 +1746,8 @@
     function detectLoginWall(html) {
         const s = String(html || '');
         if (!s) return false;
-        if (/location\.(?:href|replace)\s*=\s*["'][^"']*login\.(?:live|microsoftonline|microsoft)\./i.test(s)) return true;
+        if (/location\.(?:href|replace)\s*=\s*["'][^"']*login\.(?:live|windows|microsoftonline|microsoft)\./i.test(s)) return true;
+        if (/rewards\.bing\.com\/auth\/callback|login\.windows\.net\/consumers\/oauth2/i.test(s) && !/dailySetItems|activityCards|userStatus/.test(s.replace(/\\"/g, '"'))) return true;
         if (/id="i0116"|name="loginfmt"|id="loginHeader"/i.test(s)) return true;
         if (s.length < 200000 && /<title>\s*(?:Sign in|登录|登入|サインイン|로그인)/i.test(s)) return true;
         return false;

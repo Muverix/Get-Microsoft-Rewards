@@ -1,7 +1,7 @@
 # Get Microsoft Rewards (修复/增强版)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.4.3-blue.svg)](#)
 [![Platform](https://img.shields.io/badge/Platform-Tampermonkey%20%7C%20ScriptCat%20%7C%20Violentmonkey-green.svg)](#)
 
 微软 Rewards 页面内自动化助手：**搜索积分、每日签到、阅读任务、活动交卷、月度/周度打卡查看**，全部在悬浮面板里一键完成。
@@ -209,6 +209,12 @@ const CONFIG = {
 ---
 
 ## 📜 更新日志
+
+### v1.4.3
+
+- **修复 rewards.bing.com 改版后的「读取 Rewards 数据失败」**：站点换成 MSAL/OIDC 登录后，会话过期时 `/dashboard`、`/earn` 会 307 跳转 `login.windows.net/consumers/oauth2/...`；该域不在 `@connect` 白名单里，篡改猴会直接拦下 `GM_xmlhttpRequest` 的重定向，三层抓取全部落空，连续两轮失败后 `markDataBlocked()` 误报「可能未登录或登录已失效」（此时 DAPI 通道其实正常，签到 / 搜索 / 阅读数字都对）
+- 新增 `@connect login.windows.net`、`login.microsoftonline.com`、`login.microsoft.com`，让 GM 请求可以跟随登录重定向静默完成认证
+- `detectLoginWall()` 识别 `login.windows.net` 与 `rewards.bing.com/auth/callback`，会话真失效时给出准确提示，而不是笼统的抓取失败
 
 ### v1.4.1
 
