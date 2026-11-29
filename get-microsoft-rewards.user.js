@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Get Microsoft Rewards (修复/增强版)
 // @namespace    https://github.com/Muverix/Get-Microsoft-Rewards
-// @version      1.4.3
+// @version      1.6.0
 // @description  微软 Rewards 页面内助手：本地搜索、活动提交、每日签到、阅读、月度/周度打卡进度查看，全部在页面里一键完成。
 // @author       Muverix
 // @license      MIT
@@ -448,7 +448,7 @@
                 cookieTimer = setTimeout(() => finish(docCookie()), 3000);
                 GM_cookie.list({ url }, cookies => {
                     if (!cookies || !cookies.length) {
-                        console.warn('[Rewards] Cookie为空:', url);
+                        // GM_cookie 跨站受限时静默退化：GM_xmlhttpRequest 自身会带上目标域 cookie
                         return finish(docCookie());
                     }
                     finish(cookies.map(c => `${c.name}=${c.value}`).join('; '));
@@ -586,6 +586,13 @@
         .mr-quest-link { color: #8764b8; text-decoration: underline; cursor: pointer; margin-left: 4px; }
 
         .mr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+    .mr-timer { margin-top: 10px; padding: 8px 10px; border: 1px solid #e1dfdd; border-radius: 6px; background: #faf9f8; font-size: 12px; color: #323130; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .mr-timer label { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; cursor: pointer; }
+    .mr-timer select, .mr-timer input { font-size: 12px; padding: 2px 4px; border: 1px solid #c8c6c4; border-radius: 4px; background: #fff; color: #323130; }
+    .mr-timer input[type=number] { width: 56px; }
+    .mr-timer select { max-width: 168px; }
+    .mr-timer .mr-hide { display: none; }
+    #mr-timer-info { flex-basis: 100%; color: #605e5c; line-height: 1.4; }
         .mr-btn {
             border: 1px solid #d0d0d0;
             background: #fff;
@@ -702,12 +709,35 @@
                     <button id="btn-all" class="mr-btn mr-full">🚀 一键全部执行</button>
                 </div>
 
+                <!-- 定时执行 -->
+                <div class="mr-timer">
+                    <label><input type="checkbox" id="mr-timer-on"> ⏰ 定时执行</label>
+                    <select id="mr-timer-mode">
+                        <option value="daily">每日定时</option>
+                        <option value="interval">间隔执行</option>
+                    </select>
+                    <span id="mr-timer-daily-box">每天 <input type="time" id="mr-timer-at" value="08:00"></span>
+                    <span id="mr-timer-interval-box" class="mr-hide">每 <input type="number" id="mr-timer-min" min="10" max="720" step="5" value="60"> 分钟</span>
+                    <select id="mr-timer-act">
+                        <option value="all">全部</option>
+                        <option value="promo">仅活动</option>
+                        <option value="sign">仅签到</option>
+                    </select>
+                    <div id="mr-timer-info">已关闭</div>
+                </div>
+
                 <!-- 日志 -->
                 <div id="mr-log"></div>
             </div>
         </div>
     `);
-    document.body.appendChild(panel);
+    if (document.body) {
+        document.body.appendChild(panel);
+    } else {
+        document.addEventListener('DOMContentLoaded', () => {
+            try { if (document.body) document.body.appendChild(panel); } catch { }
+        }, { once: true });
+    }
 
     const $ = id => document.querySelector(id);
     const nodes = {
@@ -737,6 +767,14 @@
         btnSign: $('#btn-sign'),
         btnRead: $('#btn-read'),
         btnAll: $('#btn-all'),
+        timerOn: $('#mr-timer-on'),
+        timerMode: $('#mr-timer-mode'),
+        timerAt: $('#mr-timer-at'),
+        timerMin: $('#mr-timer-min'),
+        timerAct: $('#mr-timer-act'),
+        timerDailyBox: $('#mr-timer-daily-box'),
+        timerIntervalBox: $('#mr-timer-interval-box'),
+        timerInfo: $('#mr-timer-info'),
         boxAuth: $('#mr-auth'),
         btnAuthLink: $('#mr-auth-link'),
         inAuth: $('#mr-auth-in'),
@@ -853,7 +891,13 @@
 
     const ensurePanel = () => {
         if (!document.body) return false;
-        if (document.getElementById('mr-panel')) return false;
+        const all = document.querySelectorAll('#mr-panel');
+        if (all.length > 1) {
+            for (let i = 1; i < all.length; i++) { try { all[i].remove(); } catch { } }
+            try { log('🔧 检测到重复面板（可能装了两份脚本管理器），已移除多余的'); } catch { }
+        }
+        const mine = document.getElementById('mr-panel');
+        if (mine && mine.isConnected) return false;
         document.body.appendChild(panel);
         applyPanelPos();
         return true;
@@ -863,7 +907,7 @@
             panel.classList.remove('collapsed');
             try { log('🔧 面板被页面移除，已重新挂载'); } catch { }
         }
-    }, 5000);
+    }, 2000);
     if (typeof GM_registerMenuCommand === 'function') {
         GM_registerMenuCommand('🎁 显示 Rewards 面板', () => {
             ensurePanel();
@@ -2532,6 +2576,97 @@
         return data?.response?.promotions || null;
     }
 
+    // ==== DAPI 兜底：网页 HTML 抓不到时，用 DAPI promotions 算「日常活动」 ====
+    const dapiNum = (v) => {
+        const n = parseInt(String(v === undefined || v === null ? '' : v).replace(/[^\d-]/g, ''), 10);
+        return Number.isFinite(n) ? n : 0;
+    };
+
+    function normalizeDapiPromo(p) {
+        const a = (p && p.attributes) || {};
+        const id = String(a.offerid || p?.offerId || p?.offerid || p?.id || p?.name || '');
+        const max = dapiNum(a.max ?? p?.max ?? a.progressMax ?? p?.pointProgressMax);
+        const prog = dapiNum(a.progress ?? p?.progress ?? p?.pointProgress);
+        const completeRaw = a.complete ?? p?.complete ?? p?.isCompleted ?? p?.completed;
+        return {
+            offerId: id,
+            offerid: id,
+            name: String(p?.name || a.name || ''),
+            title: String(p?.title || a.title || p?.name || ''),
+            description: String(p?.description || a.description || ''),
+            destination: String(p?.destination || a.destination || ''),
+            url: String(p?.destination || a.destination || ''),
+            points: dapiNum(a.pointmax ?? a.points ?? p?.points ?? p?.pointValue ?? a.pointValue),
+            progress: prog,
+            max,
+            isCompleted: isTrueVal(completeRaw) || (max > 0 && prog >= max),
+            isLocked: a.isLocked ?? p?.isLocked,
+            isUnlocked: a.isUnlocked ?? p?.isUnlocked,
+            unlockCriteria: a.unlockCriteria ?? p?.unlockCriteria,
+            promotionType: String(p?.promotionType || a.type || a.promotionType || ''),
+            attributes: a
+        };
+    }
+
+    const DAPI_DAYSET_RE = /^Gamification_DailySet_/i;
+    const DAPI_DAYSET_DATE_RE = /DailySet_[A-Za-z]+_(\d{8})_/i;
+
+    function collectPromosFromDapi(promotions) {
+        const today = getTodayYmd();
+        const dayEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
+        const stat = { done: 0, total: 0, cards: 0, daily: 0, evergreen: 0, used: [] };
+        for (const p of (promotions || [])) {
+            const c = normalizeDapiPromo(p);
+            const id = c.offerId;
+            if (!id) continue;
+            let kind = '';
+            if (DAPI_DAYSET_RE.test(id)) {
+                const dm = id.match(DAPI_DAYSET_DATE_RE);
+                if (dm && dm[1] !== String(today)) continue;   // 只算今天的卡，明天的预生成卡跳过
+                kind = 'daily';
+            } else if (/Evergreen_/i.test(id)) {
+                if (!id.includes(dayEn)) continue;             // 只算今天星期几那张
+                kind = 'evergreen';
+            } else {
+                continue;                                       // 搜索/签到/App 专属/抽奖等由其他通道负责
+            }
+            const total = c.max || c.points;
+            if (!total || total < 0) continue;
+            const gained = Math.max(0, Math.min(c.progress || 0, total));
+            stat.cards++;
+            stat.total += total;
+            stat.done += c.isCompleted ? total : gained;
+            if (kind === 'daily') stat.daily++; else stat.evergreen++;
+            stat.used.push(`${id}:${c.progress}/${total}${c.isCompleted ? '*' : ''}`);
+        }
+        return stat;
+    }
+
+    let dapiProbed = false;
+    function dapiProbe(promos, stat) {
+        if (dapiProbed) return;
+        dapiProbed = true;
+        try {
+            const s2 = stat || {};
+            console.log(`[MR-DAPI] promos=${(promos || []).length} cards=${s2.cards || 0} daily=${s2.daily || 0} evergreen=${s2.evergreen || 0} score=${s2.done || 0}/${s2.total || 0} :: ${(s2.used || []).join(' ')}`);
+        } catch { }
+    }
+
+    async function promosFromDapi() {
+        try {
+            const token = await getAccessToken();
+            if (!token) return null;
+            const promos = await getDapiPromotions(token, currentRegion(), true);
+            if (!Array.isArray(promos)) return null;
+            const stat = collectPromosFromDapi(promos);
+            dapiProbe(promos, stat);
+            return stat;
+        } catch (e) {
+            console.warn('[Rewards] DAPI promotions 读取失败:', e && e.message);
+            return null;
+        }
+    }
+
     async function runAppDailySet(token, region) {
         try {
             const promos = await getDapiPromotions(token, region);
@@ -2551,16 +2686,16 @@
             };
             const items = promos.filter(p => isItem(p) && isToday(p));
             if (!items.length) {
-                log('📅 APP 通道未下发「每日打卡」项');
+                log('📅 APP 通道未下发今日活动项');
                 return;
             }
             const brief = items
                 .map(p => `${p.attributes?.title || p.attributes?.offerid || '?'} ${p.attributes?.progress ?? '?'}/${p.attributes?.max ?? '?'}`)
                 .join('，');
-            log(`📅 APP 每日打卡：${brief}`);
+            log(`📅 今日活动（APP 通道）：${brief}`);
             const pending = items.filter(p => !isDone(p));
             if (!pending.length) {
-                log('✅ APP 每日打卡已全部完成');
+                log('✅ 今日日常活动已全部完成');
                 return;
             }
             const pointsOf = list => list.filter(isDone).reduce((s, p) => s + (parseInt(p.attributes?.max, 10) || 0), 0);
@@ -2568,7 +2703,8 @@
             for (let i = 0; i < pending.length; i++) {
                 await waitWhilePaused();
                 const attr = pending[i].attributes || {};
-                log(`📅 正在完成 APP 打卡 ${i + 1}/${pending.length}：${attr.title || attr.offerid}`);
+                const shortName = String(attr.offerid || '').replace(/^Gamification_DailySet_/i, '').replace(/_Child/i, '-') || attr.title || '?';
+                log(`📅 正在完成每日活动 ${i + 1}/${pending.length}：${shortName}`);
                 try {
                     const r = await dapiActivity(token, { type: 101, attributes: { offerid: attr.offerid || '' }, region });
                     if (r && r.code === 0 && r.response?.activity) {
@@ -2796,20 +2932,42 @@ nodes.btnRead.onclick = () => {
             const accessToken = await getAccessToken();
 
             let dashHtml = '', earnHtml = '';
-            try {
-                dashHtml = (await fetchRewardsPage(REWARDS.dash)).html;
-            } catch (e) {
-                log('⚠️ dashboard 页面获取失败：' + e.message);
-            }
-            if (dashHtml) await sleep(randomRange(800, 2000));
-            try {
-                earnHtml = (await fetchRewardsPage(REWARDS.earn)).html;
-            } catch (e) {
-                log('⚠️ earn 页面获取失败：' + e.message);
+            const sameHost = isSameRewardsHost();
+            if (sameHost) {
+                try {
+                    dashHtml = (await fetchRewardsPage(REWARDS.dash)).html;
+                } catch (e) {
+                    log('⚠️ dashboard 页面获取失败：' + e.message);
+                }
+                if (dashHtml) await sleep(randomRange(800, 2000));
+                try {
+                    earnHtml = (await fetchRewardsPage(REWARDS.earn)).html;
+                } catch (e) {
+                    log('⚠️ earn 页面获取失败：' + e.message);
+                }
+            } else {
+                log('🟡 当前不在 rewards.bing.com，网页交卷通道不可用，改走 APP / DAPI 通道');
             }
             if (!dashHtml && !earnHtml) {
-                log('❌ 活动页面全部获取失败，请确认已登录 rewards.bing.com 后重试（10 分钟后会自动重试）');
-                markDataBlocked();
+                if (!accessToken) {
+                    log('❌ 网页通道与 APP 通道均不可用（未取得访问令牌），10 分钟后自动重试');
+                    markDataBlocked();
+                    return;
+                }
+                log('📱 开始走 APP / DAPI 通道执行每日活动…');
+                await runAppDailySet(accessToken, region);
+                await updateData();
+                const viaDapi = await promosFromDapi();
+                if (viaDapi && viaDapi.total > 0) {
+                    state.promosDone = viaDapi.done;
+                    state.promosTotal = viaDapi.total;
+                    savePromoScore();
+                }
+                pageFailStreak = 0;
+                state.needLogin = false;
+                state.loginReason = '';
+                render();
+                try { await checkClaimablePoints(null, true); } catch { }
                 return;
             }
             if (!dashHtml) log('🟡 dashboard 未取到，仅按 earn 页统计');
@@ -2975,6 +3133,17 @@ nodes.btnRead.onclick = () => {
             ]);
             const dashHtml = dashRes.html, earnHtml = earnRes.html;
             if (!dashHtml && !earnHtml) {
+                const viaDapi = await promosFromDapi();
+                if (viaDapi && viaDapi.total > 0) {
+                    pageFailStreak = 0;
+                    state.promosDone = viaDapi.done;
+                    state.promosTotal = viaDapi.total;
+                    savePromoScore();
+                    render();
+                    state.needLogin = false;
+                    state.loginReason = '';
+                    return { ok: true, dashHtml: '', viaDapi: true };
+                }
                 if (!state.needLogin) {
                     warnFetchFail('活动', REWARDS.earn);
                     pageFailStreak++;
@@ -3046,9 +3215,9 @@ nodes.btnRead.onclick = () => {
             if (html == null) {
                 const res = await fetchRewardsPage(REWARDS.dash);
                 html = res.html;
-                if (!html) { warnFetchFail('可领取积分', REWARDS.dash); return; }
+                if (!html) return; // 页面通道不可用（跨站 CORS/登录墙）时静默，保留上次结果
             }
-            if (!html) { warnFetchFail('可领取积分', REWARDS.dash); return; }
+            if (!html) return; // 页面通道不可用（跨站 CORS/登录墙）时静默，保留上次结果
             let amount = detectClaimableAmount(html);
             if (!amount) amount = claimableFromDashboard();
             const prev = state.claimablePoints || 0;
@@ -3078,9 +3247,13 @@ nodes.btnRead.onclick = () => {
         const run = async () => {
             state.punchcardRunning = true;
             try {
+                if (!isSameRewardsHost()) {
+                    // 跨站读 rewards 页面已被 CORS / 登录墙阻断，属于结构性不可用：静默保留上次结果
+                    return;
+                }
                 const { html: earnHtml } = await fetchRewardsPage(REWARDS.earn).catch(() => ({ html: '' }));
                 if (!earnHtml) {
-                    warnFetchFail('其他任务', REWARDS.earn); // 内部已按 needLogin 去重
+                    if (isSameRewardsHost()) warnFetchFail('其他任务', REWARDS.earn);
                     return; // 保留上次结果，不清空
                 }
                 const questIds = parseQuestIds(earnHtml);
@@ -3423,11 +3596,7 @@ nodes.btnRead.onclick = () => {
     };
     nodes.btnSearch.onclick = runSearch;
 
-    nodes.btnAll.onclick = async () => {
-        if (state.manualPaused || state.running || state.allRunning || state.busyCount > 0) {
-            setManualPause(!state.manualPaused);
-            return;
-        }
+    const runAllSequence = async () => {
         state.allRunning = true;
         updateAllButton();
         log('🚀 一键执行开始');
@@ -3450,6 +3619,164 @@ nodes.btnRead.onclick = () => {
             updateAllButton();
         }
     };
+
+    nodes.btnAll.onclick = async () => {
+        if (state.manualPaused || state.running || state.allRunning || state.busyCount > 0) {
+            setManualPause(!state.manualPaused);
+            return;
+        }
+        await runAllSequence();
+    };
+
+    // ===== 定时执行（每日定时 / 间隔执行 二选一）=====
+    const TIMER_KEY = 'mr_timer_cfg';
+    const TIMER_ACT_LABEL = { all: '全部（签到→阅读→活动→搜索）', promo: '仅活动', sign: '仅签到' };
+    const clampMin = (n) => Math.max(10, Math.min(720, Number(n) || 60));
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const normAt = (v) => {
+        const m = String(v || '').match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return '08:00';
+        const h = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+        const mi = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+        return `${pad2(h)}:${pad2(mi)}`;
+    };
+    const atParts = (v) => { const t = normAt(v).split(':'); return [parseInt(t[0], 10), parseInt(t[1], 10)]; };
+
+    const loadTimerCfg = () => {
+        let cfg = { on: false, mode: 'daily', at: '08:00', min: 60, act: 'all', lastRun: 0, lastDate: '' };
+        try {
+            const raw = JSON.parse(GM_getValue(TIMER_KEY, '') || 'null');
+            if (raw && typeof raw === 'object') {
+                cfg = {
+                    on: !!raw.on,
+                    mode: raw.mode === 'interval' ? 'interval' : 'daily',
+                    at: normAt(raw.at),
+                    min: clampMin(raw.min),
+                    act: TIMER_ACT_LABEL[raw.act] ? raw.act : 'all',
+                    lastRun: Number(raw.lastRun) || 0,
+                    lastDate: typeof raw.lastDate === 'string' ? raw.lastDate : ''
+                };
+            }
+        } catch { }
+        return cfg;
+    };
+    const saveTimerCfg = () => { try { GM_setValue(TIMER_KEY, JSON.stringify(timerCfg)); } catch { } };
+    let timerCfg = loadTimerCfg();
+    let timerBusy = false;
+
+    const dailyTargetToday = () => {
+        const [h, mi] = atParts(timerCfg.at);
+        const d = new Date();
+        d.setHours(h, mi, 0, 0);
+        return d.getTime();
+    };
+    const dailyDue = () => {
+        if (timerCfg.lastDate === getTodayYmd()) return false;   // 今天已经跑过
+        return Date.now() >= dailyTargetToday();                 // 到点（含当天补跑）
+    };
+
+    const renderTimer = () => {
+        try {
+            if (nodes.timerOn) nodes.timerOn.checked = !!timerCfg.on;
+            if (nodes.timerMode) nodes.timerMode.value = timerCfg.mode;
+            if (nodes.timerAt) nodes.timerAt.value = timerCfg.at;
+            if (nodes.timerMin) nodes.timerMin.value = String(timerCfg.min);
+            if (nodes.timerAct) nodes.timerAct.value = timerCfg.act;
+            if (nodes.timerDailyBox) nodes.timerDailyBox.classList.toggle('mr-hide', timerCfg.mode !== 'daily');
+            if (nodes.timerIntervalBox) nodes.timerIntervalBox.classList.toggle('mr-hide', timerCfg.mode !== 'interval');
+        } catch { }
+        if (!nodes.timerInfo) return;
+        if (!timerCfg.on) { nodes.timerInfo.textContent = '已关闭'; return; }
+        const actLabel = TIMER_ACT_LABEL[timerCfg.act];
+        if (timerCfg.mode === 'daily') {
+            const doneToday = timerCfg.lastDate === getTodayYmd();
+            const target = doneToday ? dailyTargetToday() + 24 * 3600 * 1000 : dailyTargetToday();
+            const d = new Date(target);
+            const label = doneToday ? '明天' : (Date.now() >= dailyTargetToday() ? '本轮（已到点，即将执行）' : '今天');
+            nodes.timerInfo.textContent = doneToday
+                ? `今天已执行，下次 ${label} ${pad2(d.getHours())}:${pad2(d.getMinutes())}（${actLabel}）`
+                : `下次 ${label} ${timerCfg.at}（${actLabel}）`;
+            return;
+        }
+        const next = (timerCfg.lastRun || 0) + timerCfg.min * 60000;
+        const leftMs = next - Date.now();
+        const left = Math.max(0, Math.ceil(leftMs / 60000));
+        nodes.timerInfo.textContent = leftMs > 0
+            ? `下次约 ${left} 分钟后自动执行（${actLabel}）`
+            : `即将自动执行（${actLabel}）`;
+    };
+
+    const runTimerAction = async () => {
+        if (timerCfg.act === 'sign') return runSign();
+        if (timerCfg.act === 'promo') return runPromo();
+        return runAllSequence();
+    };
+
+    const timerTick = async () => {
+        if (!timerCfg.on || timerBusy) return;
+        if (state.manualPaused) { renderTimer(); return; }
+        if (state.allRunning || state.running || state.busyCount > 0) { renderTimer(); return; }
+        if (timerCfg.mode === 'daily') {
+            if (!dailyDue()) { renderTimer(); return; }
+        } else if (Date.now() - (timerCfg.lastRun || 0) < timerCfg.min * 60000) {
+            renderTimer();
+            return;
+        }
+        timerBusy = true;
+        timerCfg.lastRun = Date.now();
+        timerCfg.lastDate = getTodayYmd();
+        saveTimerCfg();
+        renderTimer();
+        const how = timerCfg.mode === 'daily' ? `每日 ${timerCfg.at}` : `每 ${timerCfg.min} 分钟`;
+        try {
+            log(`⏰ 定时执行开始（${how}：${TIMER_ACT_LABEL[timerCfg.act]}）`);
+            await runTimerAction();
+            log('⏰ 定时执行结束');
+        } catch (e) {
+            log('❌ 定时执行出错：' + (e && e.message ? e.message : e));
+        } finally {
+            timerBusy = false;
+            timerCfg.lastRun = Date.now();
+            saveTimerCfg();
+            renderTimer();
+        }
+    };
+
+    const onTimerChanged = (msg) => {
+        saveTimerCfg();
+        renderTimer();
+        if (msg) log(msg);
+    };
+    if (nodes.timerOn) {
+        nodes.timerOn.onchange = () => {
+            timerCfg.on = !!nodes.timerOn.checked;
+            if (timerCfg.on && timerCfg.mode === 'interval' && !timerCfg.lastRun) timerCfg.lastRun = Date.now();
+            onTimerChanged(timerCfg.on
+                ? `⏰ 定时执行已开启：${timerCfg.mode === 'daily' ? `每天 ${timerCfg.at}` : `每 ${timerCfg.min} 分钟`}，动作「${TIMER_ACT_LABEL[timerCfg.act]}」`
+                : '⏰ 定时执行已关闭');
+        };
+        nodes.timerMode.onchange = () => {
+            timerCfg.mode = nodes.timerMode.value === 'interval' ? 'interval' : 'daily';
+            if (timerCfg.mode === 'interval' && !timerCfg.lastRun) timerCfg.lastRun = Date.now();
+            onTimerChanged(`⏰ 定时方式：${timerCfg.mode === 'daily' ? '每日定时' : '间隔执行'}`);
+        };
+        nodes.timerAt.onchange = () => {
+            timerCfg.at = normAt(nodes.timerAt.value);
+            onTimerChanged(`⏰ 每日执行时间：${timerCfg.at}`);
+        };
+        nodes.timerMin.onchange = () => {
+            timerCfg.min = clampMin(nodes.timerMin.value);
+            onTimerChanged(`⏰ 执行间隔：每 ${timerCfg.min} 分钟`);
+        };
+        nodes.timerAct.onchange = () => {
+            timerCfg.act = TIMER_ACT_LABEL[nodes.timerAct.value] ? nodes.timerAct.value : 'all';
+            onTimerChanged(`⏰ 定时执行动作：${TIMER_ACT_LABEL[timerCfg.act]}`);
+        };
+    }
+    if (timerCfg.on && timerCfg.mode === 'interval' && !timerCfg.lastRun) { timerCfg.lastRun = Date.now(); saveTimerCfg(); }
+    renderTimer();
+    setInterval(timerTick, 30 * 1000);
+    setInterval(renderTimer, 60 * 1000);
     (async () => {
         try {
             state.quests = loadQuestState();

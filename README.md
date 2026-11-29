@@ -1,7 +1,7 @@
 # Get Microsoft Rewards (修复/增强版)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-1.4.3-blue.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](#)
 [![Platform](https://img.shields.io/badge/Platform-Tampermonkey%20%7C%20ScriptCat%20%7C%20Violentmonkey-green.svg)](#)
 
 微软 Rewards 页面内自动化助手：**搜索积分、每日签到、阅读任务、活动交卷、月度/周度打卡查看**，全部在悬浮面板里一键完成。
@@ -210,11 +210,23 @@ const CONFIG = {
 
 ## 📜 更新日志
 
-### v1.4.3
+### v1.6.0
 
-- **修复 rewards.bing.com 改版后的「读取 Rewards 数据失败」**：站点换成 MSAL/OIDC 登录后，会话过期时 `/dashboard`、`/earn` 会 307 跳转 `login.windows.net/consumers/oauth2/...`；该域不在 `@connect` 白名单里，篡改猴会直接拦下 `GM_xmlhttpRequest` 的重定向，三层抓取全部落空，连续两轮失败后 `markDataBlocked()` 误报「可能未登录或登录已失效」（此时 DAPI 通道其实正常，签到 / 搜索 / 阅读数字都对）
-- 新增 `@connect login.windows.net`、`login.microsoftonline.com`、`login.microsoft.com`，让 GM 请求可以跟随登录重定向静默完成认证
-- `detectLoginWall()` 识别 `login.windows.net` 与 `rewards.bing.com/auth/callback`，会话真失效时给出准确提示，而不是笼统的抓取失败
+- **新增定时执行**：面板新增「⏰ 定时执行」，两种方式二选一
+  - **每日定时**：每天到 `HH:MM` 自动执行一次，跨天自动重置；当天设置时间已过且浏览器开着时会补跑一次，当天跑过则显示下次时间
+  - **间隔执行**：每隔 10–720 分钟执行一次
+  - 动作可选：全部（签到→阅读→活动→搜索）/ 仅活动 / 仅签到
+  - 配置存脚本存储，刷新或重开浏览器后保持；面板实时显示下次执行时间；仅在空闲且未手动暂停时触发
+- **修复 rewards.bing.com 改版后「日常活动」恒为 `0/0`**：站点迁到 Next.js + MSAL/OIDC 后，会话 cookie 变成 **分区 cookie（`Partitioned` / CHIPS）**——`GM_cookie` 读不到、`GM_xmlhttpRequest` 从扩展发起时不携带、页面 `fetch` 又被 CORS 拒绝，所以「网页 HTML → 卡片解析」这条链路在 `bing.com` 页面结构性不可用，连续两轮失败后 `markDataBlocked()` 还会误报「可能未登录或登录已失效」（此时 DAPI 通道完全正常）
+- **新增 DAPI 数据源**：网页通道不可用时改用 `prod.rewardsplatform.microsoft.com/dapi/me` 的 `promotions` 计算日常活动
+  - 识别 `Gamification_DailySet_<区域>_<YYYYMMDD>_ChildN`，只统计**当天**的卡片（次日预生成的卡自动排除）
+  - 识别 `ZHstar_..._DailyGlobalOffer_Evergreen_<星期>`，只统计当天对应的那一张
+  - 进度按**分数**累计（`attributes.progress / attributes.max`），跳过搜索、签到、App 专属、抽奖等由其它通道负责的 offer
+- **「活动」按钮在没有网页通道时也能执行**：跨站时直接改走 `runAppDailySet()`（DAPI `type:101` 逐条交卷并回读校验），不再先跑一遍注定失败的抓取；`rewards.bing.com` 页面内仍优先走同源 server action，网页上的「其他任务」逻辑不变
+- **降噪 + 健壮性**：页面通道不可用时不再刷「Cookie 为空」「可领取积分/其他任务获取失败」；面板挂载补上 `document.body` 判空与多次重试，并自动清理重复面板（同时装了两份脚本管理器时）
+- 新增 `@connect login.windows.net`、`login.microsoftonline.com`、`login.microsoft.com`，让 GM 请求能跟随登录重定向；`detectLoginWall()` 识别 `login.windows.net` 与 `rewards.bing.com/auth/callback`
+
+> 说明：`/earn` 上的「其他任务」交卷依赖 rewards 页面内的 server action（`next-action` / `x-deployment-id` 都从该页 HTML 提取），需要在 `rewards.bing.com` 页面内运行脚本；在 `bing.com` 页面脚本只读不写这部分。
 
 ### v1.4.1
 
